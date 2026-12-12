@@ -724,6 +724,38 @@ class GroupV2Helper {
         return null;
     }
 
+    /**
+     * A membership proof for the group's calls: the token of an external group credential.
+     */
+    public String getGroupCallMembershipToken(final GroupInfoV2 group) throws IOException {
+        final var groupSecretParams = GroupSecretParams.deriveFromMasterKey(group.getMasterKey());
+        final var credential = dependencies.getGroupsV2Api()
+                .getExternalGroupCredential(getGroupAuthForToday(groupSecretParams));
+        return credential.token;
+    }
+
+    /**
+     * The group's members for its calls: each member's ACI (16 bytes) and that ACI encrypted
+     * with the group's secret params, as RingRTC wants them.
+     */
+    public java.util.List<byte[][]> getGroupCallMembers(final GroupInfoV2 group) {
+        final var groupSecretParams = GroupSecretParams.deriveFromMasterKey(group.getMasterKey());
+        final var cipher = new org.signal.libsignal.zkgroup.groups.ClientZkGroupCipher(groupSecretParams);
+        final var result = new java.util.ArrayList<byte[][]>();
+        if (group.getGroup() == null) {
+            return result;
+        }
+        for (final var member : group.getGroup().members) {
+            final var aci = ACI.parseOrNull(member.aciBytes);
+            if (aci == null) {
+                continue;
+            }
+            final var ciphertext = cipher.encrypt(aci.getLibSignalAci()).serialize();
+            result.add(new byte[][]{UuidUtil.toByteArray(aci.getRawUuid()), ciphertext});
+        }
+        return result;
+    }
+
     private static long currentDaySeconds() {
         return TimeUnit.DAYS.toSeconds(TimeUnit.MILLISECONDS.toDays(System.currentTimeMillis()));
     }

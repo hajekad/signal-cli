@@ -29,6 +29,7 @@ import org.asamk.signal.manager.api.DeviceLimitExceededException;
 import org.asamk.signal.manager.api.DeviceLinkUrl;
 import org.asamk.signal.manager.api.Group;
 import org.asamk.signal.manager.api.GroupId;
+import org.asamk.signal.manager.api.GroupIdV2;
 import org.asamk.signal.manager.api.GroupInviteLinkUrl;
 import org.asamk.signal.manager.api.GroupNotFoundException;
 import org.asamk.signal.manager.api.GroupSendingNotAllowedException;
@@ -1943,6 +1944,14 @@ public class ManagerImpl implements Manager {
     public CallInfo startCall(final RecipientIdentifier.Single recipient) throws IOException, UnregisteredRecipientException {
         final var recipientId = context.getRecipientHelper().resolveRecipient(recipient);
         return context.getCallManager().startOutgoingCall(recipientId);
+    }
+
+    @Override
+    public CallInfo startGroupCall(final GroupId groupId) throws IOException {
+        if (!(groupId instanceof GroupIdV2 groupIdV2)) {
+            throw new IOException("Group calls need a v2 group");
+        }
+        return context.getCallManager().startGroupCall(groupIdV2);
     }
 
     @Override

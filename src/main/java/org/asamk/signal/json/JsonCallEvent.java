@@ -14,7 +14,9 @@ public record JsonCallEvent(
         boolean isOutgoing,
         @JsonInclude(NON_NULL) String inputDeviceName,
         @JsonInclude(NON_NULL) String outputDeviceName,
-        @JsonInclude(NON_NULL) String reason
+        @JsonInclude(NON_NULL) String reason,
+        @JsonInclude(NON_NULL) String groupId,
+        boolean isVideo
 ) {
 
     public static JsonCallEvent from(CallInfo callInfo, String reason) {
@@ -25,6 +27,8 @@ public record JsonCallEvent(
                 callInfo.isOutgoing(),
                 callInfo.inputDeviceName(),
                 callInfo.outputDeviceName(),
-                reason);
+                reason,
+                callInfo.groupId(),
+                callInfo.isVideo());
     }
 }

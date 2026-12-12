@@ -463,6 +463,9 @@ public final class IncomingMessageHandler {
             }
         });
 
+        callMessage.getOpaqueMessage()
+                .ifPresent(opaque -> callManager.handleIncomingOpaque(sender, deviceId, opaque.getOpaque(), 0));
+
         callMessage.getHangupMessage().ifPresent(hangup -> {
             // Only NORMAL hangups actually end the call. ACCEPTED/DECLINED/BUSY
             // are multi-device notifications irrelevant for single-device signal-cli.
@@ -938,6 +941,12 @@ public final class IncomingMessageHandler {
             }
             if (groupContext.getGroupV2().isPresent()) {
                 handleGroupV2Context(groupContext.getGroupV2().get(), receiveConfig.ignoreAvatars());
+                if (!isSync && message.getGroupCallUpdate().isPresent()) {
+                    context.getCallManager()
+                            .handleGroupCallUpdate(GroupUtils.getGroupIdV2(groupContext.getGroupV2()
+                                    .get()
+                                    .getMasterKey()), source.recipientId());
+                }
             }
         }
 

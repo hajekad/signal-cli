@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import org.asamk.signal.manager.Manager;
 import org.asamk.signal.manager.api.CallInfo;
+import org.asamk.signal.manager.api.GroupIdV2;
+import org.asamk.signal.manager.storage.groups.GroupInfoV2;
 import org.asamk.signal.manager.api.MessageEnvelope;
 import org.asamk.signal.manager.api.TurnServer;
 import org.asamk.signal.manager.internal.SignalDependencies;
@@ -20,6 +22,7 @@ import org.whispersystems.signalservice.api.messages.calls.BusyMessage;
 import org.whispersystems.signalservice.api.messages.calls.HangupMessage;
 import org.whispersystems.signalservice.api.messages.calls.IceUpdateMessage;
 import org.whispersystems.signalservice.api.messages.calls.OfferMessage;
+import org.whispersystems.signalservice.api.messages.calls.OpaqueMessage;
 import org.whispersystems.signalservice.api.messages.calls.SignalServiceCallMessage;
 import org.whispersystems.signalservice.api.push.exceptions.ProofRequiredException;
 
@@ -55,6 +58,8 @@ public class CallManager implements AutoCloseable {
 
     private static final Logger logger = LoggerFactory.getLogger(CallManager.class);
     private static final long RING_TIMEOUT_MS = 60_000;
+    /** Signal's group call server (SFU). */
+    private static final String SFU_URL = "https://sfu.voip.signal.org";
     private static final ObjectMapper mapper = new ObjectMapper();
 
     private final Context context;
@@ -140,6 +145,14 @@ public class CallManager implements AutoCloseable {
                     + ")");
         }
 
+        if (state.groupId != null) {
+            state.state = CallInfo.State.CONNECTING;
+            joinGroupCall(state);
+            fireCallEvent(state, null);
+            logger.debug("Joining group call {}", callIdUnsigned(callId));
+            return state.toCallInfo(account.getRecipientAddressResolver());
+        }
+
         // Defer the accept until the tunnel reports Ringing state.
         // Sending accept too early (while RingRTC is in ConnectingBeforeAccepted)
         // causes it to be silently dropped.
@@ -161,6 +174,11 @@ public class CallManager implements AutoCloseable {
 
     public SendMessageResult rejectCall(final long callId) throws IOException {
         final var callState = getActiveCall(callId);
+        if (callState.groupId != null) {
+            endCall(callId, "rejected");
+            return SendMessageResult.success(context.getRecipientHelper()
+                    .resolveSignalServiceAddress(callState.recipientId), List.of(), false, false, 0, java.util.Optional.empty());
+        }
 
         final var result = sendBusyMessage(callState.callId, callState.recipientId, callState.deviceId);
 
@@ -187,6 +205,273 @@ public class CallManager implements AutoCloseable {
         }
     }
 
+    // --- Group calls ---
+
+    /**
+     * Start a call in a group and ring its members once joined.
+     */
+    public CallInfo startGroupCall(final GroupIdV2 groupId) throws IOException {
+        if (findGroupCall(groupId) != null) {
+            throw new IOException("Already in a call in this group");
+        }
+        var callId = generateCallId();
+        var state = new CallState(callId, CallInfo.State.CONNECTING, account.getSelfRecipientId(), null, true);
+        state.groupId = groupId;
+        state.ringOnJoin = true;
+        activeCalls.put(callId, state);
+        dependencies.getAuthenticatedSignalWebSocket().registerKeepAliveToken("call" + callId);
+        joinGroupCall(state);
+        fireCallEvent(state, null);
+        return state.toCallInfo(account.getRecipientAddressResolver());
+    }
+
+    /**
+     * Someone started or joined a call in a group: it rings here, unless we're already in it.
+     */
+    public void handleGroupCallUpdate(final GroupIdV2 groupId, final RecipientId sender) {
+        if (callEventListeners.isEmpty() || findGroupCall(groupId) != null) {
+            return;
+        }
+        if (!(context.getGroupHelper().getGroup(groupId) instanceof GroupInfoV2 group) || !group.isMember(
+                account.getSelfRecipientId())) {
+            return;
+        }
+        var callId = generateCallId();
+        var state = new CallState(callId, CallInfo.State.RINGING_INCOMING, sender, null, false);
+        state.groupId = groupId;
+        activeCalls.put(callId, state);
+        logger.debug("Group call ringing: call {}", callIdUnsigned(callId));
+        fireCallEvent(state, null);
+        scheduler.schedule(() -> handleRingTimeout(callId), RING_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+    }
+
+    /**
+     * A RingRTC call message (group rings, media keys): forwarded to every group call, and a
+     * ring for a group makes its call ring here.
+     */
+    public void handleIncomingOpaque(
+            final RecipientId sender,
+            final int deviceId,
+            final byte[] opaque,
+            final long ageMs
+    ) {
+        if (opaque == null) {
+            return;
+        }
+        byte[] senderUuid;
+        try {
+            var address = context.getRecipientHelper().resolveSignalServiceAddress(sender);
+            senderUuid = org.signal.core.util.UuidUtil.toByteArray(address.getServiceId().getRawUuid());
+        } catch (Exception e) {
+            logger.debug("Call message from an unresolvable sender, ignoring");
+            return;
+        }
+        for (var state : activeCalls.values()) {
+            if (state.groupId == null) {
+                continue;
+            }
+            var msg = mapper.createObjectNode();
+            msg.put("type", "receivedCallMessage");
+            msg.put("senderUuid", java.util.Base64.getEncoder().encodeToString(senderUuid));
+            msg.put("senderDeviceId", deviceId);
+            msg.put("opaque", java.util.Base64.getEncoder().encodeToString(opaque));
+            msg.put("age", Math.max(0, ageMs));
+            sendControlMessage(state, writeJson(msg));
+        }
+        var ring = RingIntention.parse(opaque);
+        if (ring == null || ring.groupId() == null) {
+            return;
+        }
+        var groupId = new GroupIdV2(ring.groupId());
+        if (ring.cancelled()) {
+            var state = findGroupCall(groupId);
+            if (state != null && state.state == CallInfo.State.RINGING_INCOMING) {
+                endCall(state.callId, "ring_cancelled");
+            }
+        } else {
+            handleGroupCallUpdate(groupId, sender);
+        }
+    }
+
+    private CallState findGroupCall(final GroupIdV2 groupId) {
+        return activeCalls.values()
+                .stream()
+                .filter(c -> groupId.equals(c.groupId))
+                .findFirst()
+                .orElse(null);
+    }
+
+    private void joinGroupCall(final CallState state) throws IOException {
+        if (!(context.getGroupHelper().getGroup(state.groupId) instanceof GroupInfoV2 group)) {
+            throw new IOException("Not a group we're in");
+        }
+        spawnMediaTunnel(state);
+        var join = mapper.createObjectNode();
+        join.put("type", "joinGroup");
+        join.put("groupId", java.util.Base64.getEncoder().encodeToString(state.groupId.serialize()));
+        join.put("sfuUrl", SFU_URL);
+        join.put("membershipProof", membershipProof(group));
+        putMembers(join, group);
+        sendControlMessage(state, writeJson(join));
+    }
+
+    private String membershipProof(final GroupInfoV2 group) throws IOException {
+        var token = context.getGroupV2Helper().getGroupCallMembershipToken(group);
+        return java.util.Base64.getEncoder().encodeToString(token.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private void putMembers(final ObjectNode node, final GroupInfoV2 group) {
+        var members = node.putArray("members");
+        for (var member : context.getGroupV2Helper().getGroupCallMembers(group)) {
+            var m = members.addObject();
+            m.put("userId", java.util.Base64.getEncoder().encodeToString(member[0]));
+            m.put("memberId", java.util.Base64.getEncoder().encodeToString(member[1]));
+        }
+    }
+
+    /** The tunnel asked for a fresh membership proof or the member list. */
+    private void answerGroupRequest(final CallState state, final String what) {
+        if (state.groupId == null
+                || !(context.getGroupHelper().getGroup(state.groupId) instanceof GroupInfoV2 group)) {
+            return;
+        }
+        try {
+            var msg = mapper.createObjectNode();
+            if ("membershipProof".equals(what)) {
+                msg.put("type", "membershipProof");
+                msg.put("membershipProof", membershipProof(group));
+            } else {
+                msg.put("type", "groupMembers");
+                putMembers(msg, group);
+            }
+            sendControlMessage(state, writeJson(msg));
+        } catch (IOException e) {
+            logger.warn("Failed to answer the group call's {} request", what, e);
+        }
+    }
+
+    private void sendCallMessageFromTunnel(final CallState state, final com.fasterxml.jackson.databind.JsonNode json) {
+        var opaque = java.util.Base64.getDecoder().decode(json.get("opaque").asText());
+        var urgency = json.path("urgent").asBoolean(false)
+                ? OpaqueMessage.Urgency.HANDLE_IMMEDIATELY
+                : OpaqueMessage.Urgency.DROPPABLE;
+        var recipients = new ArrayList<RecipientId>();
+        boolean toGroup = "sendCallMessageToGroup".equals(json.get("type").asText());
+        if (json.has("recipientUuid")) {
+            recipients.add(recipientForUuid(json.get("recipientUuid").asText()));
+        } else if (json.has("recipientUuids") && !json.get("recipientUuids").isEmpty()) {
+            for (var r : json.get("recipientUuids")) {
+                recipients.add(recipientForUuid(r.asText()));
+            }
+        } else if (state.groupId != null
+                && context.getGroupHelper().getGroup(state.groupId) instanceof GroupInfoV2 group) {
+            recipients.addAll(group.getMemberRecipientIds());
+        }
+        recipients.remove(account.getSelfRecipientId());
+        var message = toGroup && state.groupId != null
+                ? SignalServiceCallMessage.forOutgoingGroupOpaque(state.groupId.serialize(),
+                System.currentTimeMillis(),
+                new OpaqueMessage(opaque, urgency),
+                null)
+                : SignalServiceCallMessage.forOpaque(new OpaqueMessage(opaque, urgency), null);
+        for (var recipient : recipients) {
+            if (recipient == null) {
+                continue;
+            }
+            var result = context.getSendHelper().sendCallMessage(message, recipient);
+            if (!result.isSuccess()) {
+                logSendMessageResult(result);
+            }
+        }
+    }
+
+    private RecipientId recipientForUuid(final String base64) {
+        try {
+            var bytes = java.util.Base64.getDecoder().decode(base64);
+            var uuid = org.signal.core.util.UuidUtil.parseOrThrow(bytes);
+            return account.getRecipientResolver()
+                    .resolveRecipient(org.signal.core.models.ServiceId.ACI.from(uuid));
+        } catch (Exception e) {
+            logger.debug("Bad recipient in a call message", e);
+            return null;
+        }
+    }
+
+    /** The ring part of a RingRTC CallMessage protobuf (field 2: RingIntention). */
+    record RingIntention(byte[] groupId, boolean cancelled, long ringId) {
+
+        static RingIntention parse(final byte[] callMessage) {
+            try {
+                var ring = field(callMessage, 2);
+                if (ring == null) {
+                    return null;
+                }
+                byte[] groupId = null;
+                boolean cancelled = false;
+                long ringId = 0;
+                var r = new java.io.ByteArrayInputStream(ring);
+                while (r.available() > 0) {
+                    long key = varint(r);
+                    int number = (int) (key >>> 3), wire = (int) (key & 7);
+                    switch (wire) {
+                        case 0 -> {
+                            long v = varint(r);
+                            if (number == 2) cancelled = v == 1;
+                        }
+                        case 1 -> {
+                            var b = r.readNBytes(8);
+                            if (number == 3) ringId = java.nio.ByteBuffer.wrap(b).order(java.nio.ByteOrder.LITTLE_ENDIAN).getLong();
+                        }
+                        case 2 -> {
+                            var b = r.readNBytes((int) varint(r));
+                            if (number == 1) groupId = b;
+                        }
+                        case 5 -> r.readNBytes(4);
+                        default -> {
+                            return null;
+                        }
+                    }
+                }
+                return new RingIntention(groupId, cancelled, ringId);
+            } catch (Exception e) {
+                return null;
+            }
+        }
+
+        /** A length-delimited top-level field of a protobuf message, or null. */
+        private static byte[] field(final byte[] message, final int wanted) throws IOException {
+            var r = new java.io.ByteArrayInputStream(message);
+            while (r.available() > 0) {
+                long key = varint(r);
+                int number = (int) (key >>> 3), wire = (int) (key & 7);
+                switch (wire) {
+                    case 0 -> varint(r);
+                    case 1 -> r.readNBytes(8);
+                    case 2 -> {
+                        var b = r.readNBytes((int) varint(r));
+                        if (number == wanted) return b;
+                    }
+                    case 5 -> r.readNBytes(4);
+                    default -> {
+                        return null;
+                    }
+                }
+            }
+            return null;
+        }
+
+        private static long varint(final java.io.InputStream r) throws IOException {
+            long result = 0;
+            for (int shift = 0; shift < 64; shift += 7) {
+                int b = r.read();
+                if (b < 0) throw new IOException("truncated");
+                result |= (long) (b & 0x7f) << shift;
+                if ((b & 0x80) == 0) return result;
+            }
+            throw new IOException("varint too long");
+        }
+    }
+
     // --- Incoming call message handling ---
 
     public void handleIncomingOffer(
@@ -209,6 +494,7 @@ public class CallManager implements AutoCloseable {
         logger.debug("Incoming offer opaque ({} bytes)", opaque == null ? 0 : opaque.length);
 
         var state = new CallState(callId, CallInfo.State.RINGING_INCOMING, recipientId, deviceId, false);
+        state.isVideo = type == MessageEnvelope.Call.Offer.Type.VIDEO_CALL;
         logger.debug("Starting incoming call {} from {} (recipientId: {})",
                 callIdUnsigned(callId),
                 senderAddress,
@@ -240,6 +526,7 @@ public class CallManager implements AutoCloseable {
         offerMsg.put("senderDeviceId", deviceId);
         offerMsg.put("opaque", java.util.Base64.getEncoder().encodeToString(opaque));
         offerMsg.put("age", 0);
+        offerMsg.put("callMediaType", state.isVideo ? "video" : "audio");
         offerMsg.put("senderIdentityKey", java.util.Base64.getEncoder().encodeToString(remoteIdentityKey));
         offerMsg.put("receiverIdentityKey", java.util.Base64.getEncoder().encodeToString(localIdentityKey));
         sendControlMessage(state, writeJson(offerMsg));
@@ -526,6 +813,8 @@ public class CallManager implements AutoCloseable {
                                 logSendMessageResult(sendHangupViaSignal(state, hangupType));
                             }
                         }
+                        case "sendCallMessage", "sendCallMessageToGroup" -> sendCallMessageFromTunnel(state, json);
+                        case "request" -> answerGroupRequest(state, json.path("what").asText(""));
                         case "sendBusy" -> {
                             logSendMessageResult(sendBusyViaSignal(state));
                         }
@@ -569,7 +858,16 @@ public class CallManager implements AutoCloseable {
             sendAcceptIfReady(state);
             return;
         } else if ("Connected".equals(ringrtcState)) {
+            if (state.state == CallInfo.State.CONNECTED) {
+                return;
+            }
             state.state = CallInfo.State.CONNECTED;
+            if (state.ringOnJoin) {
+                state.ringOnJoin = false;
+                var ring = mapper.createObjectNode();
+                ring.put("type", "ring");
+                sendControlMessage(state, writeJson(ring));
+            }
         } else if ("Connecting".equals(ringrtcState)) {
             state.state = CallInfo.State.RECONNECTING;
         } else if ("Ended".equals(ringrtcState) || "Rejected".equals(ringrtcState)) {
@@ -711,7 +1009,8 @@ public class CallManager implements AutoCloseable {
         logger.debug("Call {} ended: {}", callIdUnsigned(callId), reason);
 
         // Send Signal protocol hangup to remote peer (unless they initiated the end)
-        if (!"remote_hangup".equals(reason)
+        if (state.groupId == null
+                && !"remote_hangup".equals(reason)
                 && !"rejected".equals(reason)
                 && !"remote_busy".equals(reason)
                 && !"ringrtc_hangup".equals(reason)) {
@@ -786,6 +1085,11 @@ public class CallManager implements AutoCloseable {
         volatile boolean acceptPending = false;
         // True once the tunnel has reported "Ringing" (ready to accept)
         volatile boolean tunnelRinging = false;
+        // A group call (on the SFU) instead of a 1:1 call
+        volatile GroupIdV2 groupId;
+        // Ring the group's members once joined (a call we start)
+        volatile boolean ringOnJoin = false;
+        volatile boolean isVideo = false;
 
         CallState(
                 long callId,
@@ -807,7 +1111,9 @@ public class CallManager implements AutoCloseable {
                     addressResolver.resolveRecipientAddress(recipientId).toApiRecipientAddress(),
                     inputDeviceName,
                     outputDeviceName,
-                    isOutgoing);
+                    isOutgoing,
+                    groupId == null ? null : groupId.toBase64(),
+                    isVideo);
         }
     }
 }

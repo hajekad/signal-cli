@@ -58,6 +58,7 @@ public class Commands {
         addCommand(new SendUnpinMessageCommand());
         addCommand(new SetPinCommand());
         addCommand(new StartCallCommand());
+        addCommand(new StartGroupCallCommand());
         addCommand(new SubmitRateLimitChallengeCommand());
         addCommand(new StartChangeNumberCommand());
         addCommand(new StartLinkCommand());

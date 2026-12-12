@@ -2818,6 +2818,28 @@
       ]
     },
     {
+      "type": "org.asamk.signal.commands.StartGroupCallCommand$JsonCallInfo",
+      "allDeclaredFields": true,
+      "methods": [
+        {
+          "name": "callId",
+          "parameterTypes": []
+        },
+        {
+          "name": "inputDeviceName",
+          "parameterTypes": []
+        },
+        {
+          "name": "outputDeviceName",
+          "parameterTypes": []
+        },
+        {
+          "name": "state",
+          "parameterTypes": []
+        }
+      ]
+    },
+    {
       "type": "org.asamk.signal.commands.StartLinkCommand$JsonLink",
       "allDeclaredFields": true,
       "methods": [
@@ -2931,11 +2953,19 @@
           "parameterTypes": []
         },
         {
+          "name": "groupId",
+          "parameterTypes": []
+        },
+        {
           "name": "inputDeviceName",
           "parameterTypes": []
         },
         {
           "name": "isOutgoing",
+          "parameterTypes": []
+        },
+        {
+          "name": "isVideo",
           "parameterTypes": []
         },
         {

@@ -982,6 +982,11 @@ public class DbusManagerImpl implements Manager {
     }
 
     @Override
+    public CallInfo startGroupCall(final GroupId groupId) {
+        throw new UnsupportedOperationException();
+    }
+
+    @Override
     public SendMessageResult rejectCall(final long callId) {
         throw new UnsupportedOperationException("Voice calls are not supported over DBus");
     }

@@ -21,6 +21,8 @@ import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -82,6 +84,20 @@ class CallManagerTest {
     // ========================================================================
     // getRawIdentityKeyBytes tests
     // ========================================================================
+
+    @Test
+    void ringIntention_parsesGroupRingAndCancel() {
+        // CallMessage { ring_intention (2) { group_id (1) = 01 02, type (2) = 1, ring_id (3) = 7 } }
+        var ring = new byte[]{0x12, 0x0f, 0x0a, 0x02, 0x01, 0x02, 0x10, 0x01, 0x19, 7, 0, 0, 0, 0, 0, 0, 0};
+        var parsed = CallManager.RingIntention.parse(ring);
+        assertNotNull(parsed);
+        assertArrayEquals(new byte[]{1, 2}, parsed.groupId());
+        assertTrue(parsed.cancelled());
+        assertEquals(7, parsed.ringId());
+        // Only a group_call_message (1): no ring
+        assertNull(CallManager.RingIntention.parse(new byte[]{0x0a, 0x00}));
+        assertNull(CallManager.RingIntention.parse(new byte[]{(byte) 0xff}));
+    }
 
     @Test
     void getRawIdentityKeyBytes_strips0x05Prefix() throws Throwable {
