@@ -21,6 +21,30 @@ public class AttachmentStore {
 
     public AttachmentStore(final File attachmentsPath) {
         this.attachmentsPath = attachmentsPath;
+        wipeLeftovers();
+    }
+
+    /**
+     * Files from before this process can't be read anymore (their key is gone with it), and
+     * files from before encryption were in the clear: overwrite and delete them all.
+     */
+    private void wipeLeftovers() {
+        var files = attachmentsPath.listFiles(File::isFile);
+        if (files == null) {
+            return;
+        }
+        for (var file : files) {
+            try (var out = new java.io.RandomAccessFile(file, "rw")) {
+                var zeros = new byte[64 * 1024];
+                for (long left = out.length(); left > 0; left -= zeros.length) {
+                    out.write(zeros, 0, (int) Math.min(left, zeros.length));
+                }
+                out.getFD().sync();
+            } catch (IOException ignored) {
+            }
+            //noinspection ResultOfMethodCallIgnored
+            file.delete();
+        }
     }
 
     public void storeAttachmentPreview(
@@ -48,7 +72,16 @@ public class AttachmentStore {
     public StreamDetails retrieveAttachment(final String id) throws IOException {
         final var safeId = sanitizeId(id);
         final var attachmentFile = new File(attachmentsPath, safeId);
-        return Utils.createStreamDetailsFromFile(attachmentFile);
+        final var stream = new java.io.BufferedInputStream(EphemeralCipher.decrypting(new java.io.FileInputStream(
+                attachmentFile)));
+        final var size = EphemeralCipher.plaintextLength(attachmentFile.length());
+        // The name's extension, else the content (the file itself is ciphertext)
+        var mime = java.nio.file.Files.probeContentType(java.nio.file.Path.of(safeId));
+        if (mime == null) {
+            mime = org.asamk.signal.manager.util.MimeUtils.getStreamMimeType(stream)
+                    .orElse(org.asamk.signal.manager.util.MimeUtils.OCTET_STREAM);
+        }
+        return new StreamDetails(stream, mime, size);
     }
 
     private void storeAttachment(final File attachmentFile, final AttachmentStorer storer) throws IOException {
@@ -57,7 +90,8 @@ public class AttachmentStore {
                 attachmentFile.getName() + ".",
                 ".tmp");
         try {
-            try (OutputStream output = Files.newOutputStream(temporaryFile)) {
+            // Encrypted as it streams in: no plaintext ever reaches the disk
+            try (OutputStream output = EphemeralCipher.encrypting(Files.newOutputStream(temporaryFile))) {
                 storer.store(output);
             }
             try {
