@@ -19,6 +19,7 @@ import org.slf4j.LoggerFactory;
 import org.whispersystems.signalservice.api.messages.SendMessageResult;
 import org.whispersystems.signalservice.api.messages.calls.AnswerMessage;
 import org.whispersystems.signalservice.api.messages.calls.BusyMessage;
+import org.whispersystems.signalservice.api.messages.SignalServiceDataMessage;
 import org.whispersystems.signalservice.api.messages.calls.HangupMessage;
 import org.whispersystems.signalservice.api.messages.calls.IceUpdateMessage;
 import org.whispersystems.signalservice.api.messages.calls.OfferMessage;
@@ -380,6 +381,24 @@ public class CallManager implements AutoCloseable {
             if (!result.isSuccess()) {
                 logSendMessageResult(result);
             }
+        }
+    }
+
+    /**
+     * Tell the group a call is going on (what Signal apps send when they start or join one), so
+     * members see it in the chat and can join. Once per era.
+     */
+    private void announceGroupCall(final CallState state, final String eraId) {
+        if (state.groupId == null || eraId.isEmpty() || eraId.equals(state.announcedEra)) {
+            return;
+        }
+        state.announcedEra = eraId;
+        try {
+            var message = SignalServiceDataMessage.newBuilder()
+                    .withGroupCallUpdate(new SignalServiceDataMessage.GroupCallUpdate(eraId));
+            context.getSendHelper().sendAsGroupMessage(message, state.groupId, false, java.util.Optional.empty(), false);
+        } catch (Exception e) {
+            logger.warn("Announcing a group call failed: {}", e.getMessage());
         }
     }
 
@@ -809,6 +828,7 @@ public class CallManager implements AutoCloseable {
                         }
                         case "sendCallMessage", "sendCallMessageToGroup" -> sendCallMessageFromTunnel(state, json);
                         case "request" -> answerGroupRequest(state, json.path("what").asText(""));
+                        case "groupCallEra" -> announceGroupCall(state, json.path("eraId").asText(""));
                         case "sendBusy" -> {
                             logSendMessageResult(sendBusyViaSignal(state));
                         }
@@ -1084,6 +1104,8 @@ public class CallManager implements AutoCloseable {
         volatile GroupIdV2 groupId;
         // Ring the group's members once joined (a call we start)
         volatile boolean ringOnJoin = false;
+        // The era last announced in the group
+        volatile String announcedEra;
         volatile boolean isVideo = false;
 
         CallState(
