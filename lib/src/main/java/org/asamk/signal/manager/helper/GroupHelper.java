@@ -113,7 +113,7 @@ public class GroupHelper {
                     .storeGroupAvatar(groupId,
                             outputStream -> context.getAttachmentHelper().retrieveAttachment(avatar, outputStream));
         } catch (IOException e) {
-            logger.warn("Failed to download avatar for group {}, ignoring: {}", groupId.toBase64(), e.getMessage());
+            logger.warn("Failed to download a group avatar, ignoring: {}", e.getMessage());
         }
     }
 
@@ -551,13 +551,28 @@ public class GroupHelper {
         account.getGroupStore().updateGroup(group);
     }
 
+    /**
+     * Download a group's avatar again when it's missing locally (group updates only download it
+     * when it changes).
+     */
+    public void downloadMissingGroupAvatar(final GroupId groupId) {
+        if (!(account.getGroupStore().getGroup(groupId) instanceof GroupInfoV2 group)
+                || group.getGroup() == null
+                || group.getGroup().avatar.isEmpty()) {
+            return;
+        }
+        downloadGroupAvatar(group.getGroupId(),
+                GroupSecretParams.deriveFromMasterKey(group.getMasterKey()),
+                group.getGroup().avatar);
+    }
+
     private void downloadGroupAvatar(GroupIdV2 groupId, GroupSecretParams groupSecretParams, String cdnKey) {
         try {
             context.getAvatarStore()
                     .storeGroupAvatar(groupId,
                             outputStream -> retrieveGroupV2Avatar(groupSecretParams, cdnKey, outputStream));
         } catch (IOException e) {
-            logger.warn("Failed to download avatar for group {}, ignoring: {}", groupId.toBase64(), e.getMessage());
+            logger.warn("Failed to download a group avatar, ignoring: {}", e.getMessage());
         }
     }
 

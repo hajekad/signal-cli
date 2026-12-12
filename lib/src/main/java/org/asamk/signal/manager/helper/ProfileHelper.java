@@ -433,6 +433,21 @@ public final class ProfileHelper {
         });
     }
 
+    /**
+     * Download a known profile's avatar again when it's missing locally (profile refreshes only
+     * download it when it changes).
+     */
+    public void downloadMissingProfileAvatar(final RecipientId recipientId) {
+        final var profile = account.getProfileStore().getProfile(recipientId);
+        final var profileKey = account.getProfileStore().getProfileKey(recipientId);
+        if (profile == null || profile.getAvatarUrlPath() == null || profileKey == null) {
+            return;
+        }
+        downloadProfileAvatar(account.getRecipientAddressResolver().resolveRecipientAddress(recipientId),
+                profile.getAvatarUrlPath(),
+                profileKey);
+    }
+
     private void downloadProfileAvatar(RecipientAddress address, String avatarPath, ProfileKey profileKey) {
         if (avatarPath == null) {
             try {

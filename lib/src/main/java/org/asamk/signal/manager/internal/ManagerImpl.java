@@ -1902,7 +1902,11 @@ public class ManagerImpl implements Manager {
         final var recipientId = context.getRecipientHelper().resolveRecipient(recipient);
         context.getProfileHelper().getRecipientProfile(recipientId);
         final var address = account.getRecipientStore().resolveRecipientAddress(recipientId);
-        final var streamDetails = context.getAvatarStore().retrieveProfileAvatar(address);
+        var streamDetails = context.getAvatarStore().retrieveProfileAvatar(address);
+        if (streamDetails == null) {
+            context.getProfileHelper().downloadMissingProfileAvatar(recipientId);
+            streamDetails = context.getAvatarStore().retrieveProfileAvatar(address);
+        }
         if (streamDetails == null) {
             throw new FileNotFoundException();
         }
@@ -1911,8 +1915,12 @@ public class ManagerImpl implements Manager {
 
     @Override
     public InputStream retrieveGroupAvatar(final GroupId groupId) throws IOException {
-        final var streamDetails = context.getAvatarStore().retrieveGroupAvatar(groupId);
         context.getGroupHelper().getGroup(groupId);
+        var streamDetails = context.getAvatarStore().retrieveGroupAvatar(groupId);
+        if (streamDetails == null) {
+            context.getGroupHelper().downloadMissingGroupAvatar(groupId);
+            streamDetails = context.getAvatarStore().retrieveGroupAvatar(groupId);
+        }
         if (streamDetails == null) {
             throw new FileNotFoundException();
         }
@@ -1930,6 +1938,7 @@ public class ManagerImpl implements Manager {
                 } catch (InvalidMessageException e) {
                     logger.warn("Failed to download sticker pack");
                 }
+                streamDetails = context.getStickerPackStore().retrieveSticker(stickerPackId, stickerId);
             }
         }
         if (streamDetails == null) {
