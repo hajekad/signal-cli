@@ -105,10 +105,8 @@ public class CallManager implements AutoCloseable {
         var recipientAddress = account.getRecipientAddressResolver().resolveRecipientAddress(recipientId);
 
         var state = new CallState(callId, CallInfo.State.RINGING_OUTGOING, recipientId, null, true);
-        logger.debug("Starting outgoing call {} to {} (recipientId: {})",
-                callIdUnsigned(callId),
-                recipientAddress,
-                recipientId);
+        // No numbers, UUIDs or call payloads in logs (they end up in the journal)
+        logger.debug("Starting outgoing call {}", callIdUnsigned(callId));
         activeCalls.put(callId, state);
         dependencies.getAuthenticatedSignalWebSocket().registerKeepAliveToken("call" + callId);
         dependencies.getUnauthenticatedSignalWebSocket().registerKeepAliveToken("call" + callId);
@@ -131,7 +129,7 @@ public class CallManager implements AutoCloseable {
         // Schedule ring timeout
         scheduler.schedule(() -> handleRingTimeout(callId), RING_TIMEOUT_MS, TimeUnit.MILLISECONDS);
 
-        logger.debug("Started outgoing call {} to {}", callIdUnsigned(callId), recipientAddress);
+        logger.debug("Started outgoing call {}", callIdUnsigned(callId));
         return state.toCallInfo(account.getRecipientAddressResolver());
     }
 
@@ -495,10 +493,7 @@ public class CallManager implements AutoCloseable {
 
         var state = new CallState(callId, CallInfo.State.RINGING_INCOMING, recipientId, deviceId, false);
         state.isVideo = type == MessageEnvelope.Call.Offer.Type.VIDEO_CALL;
-        logger.debug("Starting incoming call {} from {} (recipientId: {})",
-                callIdUnsigned(callId),
-                senderAddress,
-                recipientId);
+        logger.debug("Starting incoming call {}", callIdUnsigned(callId));
         activeCalls.put(callId, state);
 
         // Spawn call tunnel binary immediately
@@ -539,7 +534,7 @@ public class CallManager implements AutoCloseable {
         // Schedule ring timeout
         scheduler.schedule(() -> handleRingTimeout(callId), RING_TIMEOUT_MS, TimeUnit.MILLISECONDS);
 
-        logger.debug("Incoming call {} from {}", callIdUnsigned(callId), senderAddress);
+        logger.debug("Incoming call {}", callIdUnsigned(callId));
     }
 
     public void handleIncomingAnswer(final long callId, final int deviceId, final byte[] opaque) {
@@ -619,9 +614,8 @@ public class CallManager implements AutoCloseable {
 
     private void sendControlMessage(CallState state, String json) {
         if (state.controlWriter == null) {
-            logger.debug("Queueing control message for call {} (not yet connected): {}",
-                    callIdUnsigned(state.callId),
-                    json);
+            logger.debug("Queueing a control message for call {} (not yet connected)",
+                    callIdUnsigned(state.callId));
             state.pendingControlMessages.add(json);
             return;
         }
@@ -762,7 +756,7 @@ public class CallManager implements AutoCloseable {
             while ((line = reader.readLine()) != null) {
                 line = line.trim();
                 if (line.isEmpty()) continue;
-                logger.debug("Control event for call {}: {}", callIdUnsigned(state.callId), line);
+                logger.debug("Control event for call {}", callIdUnsigned(state.callId));
 
                 try {
                     var json = mapper.readTree(line);
@@ -881,7 +875,8 @@ public class CallManager implements AutoCloseable {
     }
 
     public static void logSendMessageResult(SendMessageResult result) {
-        var identifier = result.getAddress().getIdentifier();
+        // Which recipient stays out of the logs
+        var identifier = "a recipient";
         if (result.getProofRequiredFailure() != null) {
             final var failure = result.getProofRequiredFailure();
             logger.warn(
