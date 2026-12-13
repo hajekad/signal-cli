@@ -1050,9 +1050,19 @@ public class CallManager implements AutoCloseable {
             }
         }
 
-        // Kill tunnel process
+        // Kill tunnel process. In a group call it first leaves the call on the SFU (on the
+        // hangup above), or members keep seeing us in it: give it a moment.
         if (state.tunnelProcess != null && state.tunnelProcess.isAlive()) {
-            state.tunnelProcess.destroy();
+            if (state.groupId != null) {
+                try {
+                    state.tunnelProcess.waitFor(2, TimeUnit.SECONDS);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            if (state.tunnelProcess.isAlive()) {
+                state.tunnelProcess.destroy();
+            }
         }
     }
 
