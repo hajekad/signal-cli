@@ -82,6 +82,39 @@ public class GroupHelper {
         return getGroup(groupId, false);
     }
 
+    /** Never authorize from a cached roster, even if a refresh fails. */
+    public Map<String, Integer> groupAccess(GroupId groupId, String memberUuid) {
+        if (!(account.getGroupStore().getGroup(groupId) instanceof GroupInfoV2 info)
+                || info.isBlocked() || info.isTerminated()) {
+            return Map.of();
+        }
+        try {
+            final var params = GroupSecretParams.deriveFromMasterKey(info.getMasterKey());
+            final var response = context.getGroupV2Helper().getDecryptedGroup(params);
+            if (response == null || Boolean.TRUE.equals(response.getGroup().terminated)) {
+                return Map.of();
+            }
+            final var group = response.getGroup();
+            Integer self = null;
+            Integer requester = null;
+            for (final var member : group.members) {
+                final var aci = ServiceId.ACI.parseOrThrow(member.aciBytes);
+                if (aci.equals(account.getAci())) {
+                    self = member.joinedAtRevision;
+                }
+                if (aci.toString().equalsIgnoreCase(memberUuid)) {
+                    requester = member.joinedAtRevision;
+                }
+            }
+            if (self != null && requester != null) {
+                return Map.of("botJoined", self, "memberJoined", requester, "revision", group.revision);
+            }
+        } catch (NotAGroupMemberException ignored) {
+            // No fallback.
+        }
+        return Map.of();
+    }
+
     public void updateGroupSendEndorsements(GroupId groupId) {
         getGroup(groupId, true);
     }

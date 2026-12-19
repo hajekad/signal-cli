@@ -1771,6 +1771,11 @@ public class ManagerImpl implements Manager {
     }
 
     @Override
+    public Map<String, Integer> groupAccess(GroupId groupId, String memberUuid) {
+        return context.getGroupHelper().groupAccess(groupId, memberUuid);
+    }
+
+    @Override
     public Group getGroup(GroupId groupId) {
         return toGroup(context.getGroupHelper().getGroup(groupId));
     }

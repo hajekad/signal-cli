@@ -414,6 +414,11 @@ public interface Manager extends Closeable {
 
     Group getGroup(GroupId groupId);
 
+    /** A fresh V2 membership window. Unsupported backends grant no access. */
+    default Map<String, Integer> groupAccess(GroupId groupId, String memberUuid) {
+        return Map.of();
+    }
+
     List<Identity> getIdentities();
 
     List<Identity> getIdentities(RecipientIdentifier.Single recipient);

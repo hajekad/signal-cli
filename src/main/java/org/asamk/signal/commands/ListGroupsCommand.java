@@ -38,6 +38,7 @@ public class ListGroupsCommand implements JsonRpcLocalCommand {
                 .action(Arguments.storeTrue())
                 .help("List the members and group invite links of each group. If output=json, then this is always set");
         subparser.addArgument("-g", "--group-id").help("Specify one or more group IDs to show.").nargs("*");
+        subparser.addArgument("--member-uuid").help("JSON: only return live membership revisions for one V2 group");
     }
 
     private static Set<String> resolveMembers(Set<GroupMember> addresses) {
@@ -110,6 +111,12 @@ public class ListGroupsCommand implements JsonRpcLocalCommand {
     ) throws CommandException {
         final var groupIdStrings = ns.<String>getList("group-id");
         final var groupIds = CommandUtil.getGroupIds(groupIdStrings);
+        final var member = ns.getString("member-uuid");
+        if (member != null && outputWriter instanceof JsonWriter jsonWriter) {
+            jsonWriter.write(groupIds.size() == 1
+                    ? m.groupAccess(groupIds.iterator().next(), member) : java.util.Map.of());
+            return;
+        }
         var groups = groupIds.isEmpty() ? m.getGroups() : m.getGroups(groupIds);
 
         switch (outputWriter) {
